@@ -194,6 +194,117 @@ GET /api/orders/{id}
 
 ---
 
+## Métricas — Spring Boot Actuator
+
+O Actuator expõe métricas no formato **Prometheus** via Micrometer. Com a aplicação rodando:
+
+| Endpoint | URL | Descrição |
+|----------|-----|-----------|
+| Health | `http://localhost:8080/actuator/health` | Status da aplicação e banco |
+| Métricas (JSON) | `http://localhost:8080/actuator/metrics` | Lista de todas as métricas disponíveis |
+| **Prometheus** | **`http://localhost:8080/actuator/prometheus`** | Scrape endpoint com histogramas e contadores |
+
+As métricas de requisições HTTP (`http_server_requests_seconds`) incluem:
+- contagem por `method`, `status`, `uri` e `outcome`
+- histograma com buckets em 50 ms, 100 ms, 200 ms, 500 ms e 1 s
+- percentis pré-computados: p50, p90, p95, p99
+
+**Screenshot do endpoint `/actuator/prometheus`** com a aplicação em execução:
+
+![Actuator Prometheus metrics](docs/actuator-prometheus-metrics.png)
+
+> Scrapar o endpoint com Prometheus + Grafana permite criar dashboards de latência,
+> taxa de requisições e uso de conexões HikariCP em tempo real.
+
+---
+
+## Testes de performance — k6
+
+Script em `performance/k6/orders-load-test.js` testa o endpoint **`POST /api/orders`** com rampa de carga.
+
+### Pré-requisitos
+
+```bash
+# macOS
+brew install k6
+
+# Linux
+sudo gpg -k
+sudo gpg --no-default-keyring --keyring /usr/share/keyrings/k6-archive-keyring.gpg \
+     --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69
+echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" \
+     | sudo tee /etc/apt/sources.list.d/k6.list
+sudo apt-get update && sudo apt-get install k6
+
+# Docker
+docker run --rm -i grafana/k6 version
+```
+
+### Executar
+
+```bash
+# k6 instalado localmente
+k6 run performance/k6/orders-load-test.js
+
+# k6 local apontando para outro host
+k6 run -e BASE_URL=http://meu-host:8080 performance/k6/orders-load-test.js
+
+# Via Docker — Windows (Git Bash + Docker Desktop)
+mkdir -p performance/k6/results
+docker run --rm -i \
+  -v "$PWD/performance/k6://scripts" \
+  grafana/k6 run \
+  -e BASE_URL=http://host.docker.internal:8080 \
+  -e SUMMARY_PATH=//scripts/results/summary.json \
+  //scripts/orders-load-test.js
+
+# Via Docker — Linux/macOS
+mkdir -p performance/k6/results
+docker run --rm -i --network host \
+  -v "$PWD/performance/k6:/scripts" \
+  grafana/k6 run \
+  -e SUMMARY_PATH=/scripts/results/summary.json \
+  /scripts/orders-load-test.js
+```
+
+### Cenário de carga
+
+| Fase | Duração | VUs | Objetivo |
+|------|---------|-----|----------|
+| Warm-up | 30s | 0 → 10 | Aquece JVM e pool de conexões |
+| Carga sustentada | 1min | 50 | Carga realista dentro da capacidade do HikariCP (20 conns) |
+| Pico sustentado | 30s | 50 | Mantém carga máxima |
+| Cool-down | 30s | 50 → 0 | Encerra gradualmente |
+
+> **Por que 50 VUs e não 100?** O pool HikariCP está configurado com 20 conexões máximas.
+> Acima de ~50 VUs concorrentes escrevendo no banco, as requisições ficam na fila do pool
+> e estouram o timeout de 5s. Para suportar 100 VUs, aumente `maximum-pool-size` no `application.yml`.
+
+### Resultado de referência (2026-06-30)
+
+| Métrica | Valor |
+|---------|-------|
+| Requisições totais | 38.216 |
+| Taxa | 254,66 req/s |
+| Duração p90 | 9,56 ms |
+| Duração p95 | 10,42 ms |
+| Duração máx | 122,80 ms |
+| Pedidos criados (201) | 38.209 |
+| Taxa de erro | 0,02% |
+| VUs | 50 |
+| Duração total | 2m30s |
+
+### Thresholds (critérios de aprovação)
+
+| Métrica | Limiar |
+|---------|--------|
+| `http_req_duration` p95 | < 500 ms |
+| `http_req_duration` p99 | < 1000 ms |
+| `order_create_duration` p90 | < 300 ms |
+| `order_error_rate` | < 1% |
+
+---
+
 ## Testes
 
 ```bash
